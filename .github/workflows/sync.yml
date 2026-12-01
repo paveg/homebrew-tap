@@ -1,0 +1,54 @@
+name: sync casks
+
+# Release repositories hold no token for this tap. Each release attaches its cask, signed with
+# build provenance, and this workflow pulls it with this repository's own GITHUB_TOKEN.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Pull the latest casks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # owner/repo:cask, one per line. The release workflow path is what signs the provenance.
+          SOURCES: |
+            paveg/abx:abx
+        run: |
+          set -euo pipefail
+          mkdir -p Casks
+          for source in $SOURCES; do
+            repo=${source%%:*} cask=${source##*:}
+            # The latest release skips drafts and prereleases.
+            if ! tag=$(gh release view -R "$repo" --json tagName --jq .tagName 2>/dev/null); then
+              echo "$repo has no release yet"; continue
+            fi
+            dir=$(mktemp -d)
+            if ! gh release download "$tag" -R "$repo" --pattern "$cask.rb" --dir "$dir" 2>/dev/null; then
+              echo "$repo $tag has no $cask.rb yet"; continue
+            fi
+            gh attestation verify "$dir/$cask.rb" -R "$repo" \
+              --signer-workflow "$repo/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$tag" \
+              --deny-self-hosted-runners
+            if cmp -s "$dir/$cask.rb" "Casks/$cask.rb"; then
+              echo "$cask is up to date at $tag"; continue
+            fi
+            cp "$dir/$cask.rb" "Casks/$cask.rb"
+            git add "Casks/$cask.rb"
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "$cask $tag"
+          done
+          git push origin HEAD
