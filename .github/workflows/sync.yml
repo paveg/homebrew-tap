@@ -31,12 +31,21 @@ jobs:
           for source in $SOURCES; do
             repo=${source%%:*} cask=${source##*:}
             # The latest release skips drafts and prereleases.
-            if ! tag=$(gh release view -R "$repo" --json tagName --jq .tagName 2>/dev/null); then
-              echo "$repo has no release yet"; continue
+            # Only a missing release or asset is skipped. Any other gh failure (auth, network, API)
+            # fails the job, so a broken sync does not look green.
+            err=$(mktemp)
+            if ! tag=$(gh release view -R "$repo" --json tagName --jq .tagName 2>"$err"); then
+              if grep -qx 'release not found' "$err"; then
+                echo "$repo has no release yet"; continue
+              fi
+              cat "$err" >&2; exit 1
             fi
             dir=$(mktemp -d)
-            if ! gh release download "$tag" -R "$repo" --pattern "$cask.rb" --dir "$dir" 2>/dev/null; then
-              echo "$repo $tag has no $cask.rb yet"; continue
+            if ! gh release download "$tag" -R "$repo" --pattern "$cask.rb" --dir "$dir" 2>"$err"; then
+              if grep -qx 'no assets match the file pattern' "$err"; then
+                echo "$repo $tag has no $cask.rb yet"; continue
+              fi
+              cat "$err" >&2; exit 1
             fi
             gh attestation verify "$dir/$cask.rb" -R "$repo" \
               --signer-workflow "$repo/.github/workflows/release.yml" \
